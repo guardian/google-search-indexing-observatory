@@ -36,7 +36,11 @@ jobs:
         with:
           role-to-assume: ${{ secrets.GU_RIFF_RAFF_ROLE_ARN }}
           aws-region: eu-west-1
+      - name: Build and test 
+        if: github.event_name != 'push'
+        run: sbt -v "test ;assembly"
       - name: Build, test and upload artifact
+        if: github.event_name == 'push'
         run: sbt -v "test ;assembly ;riffRaffUpload"
       - name: Test Summary
         uses: test-summary/action@v2
