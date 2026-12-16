@@ -11,10 +11,11 @@ import java.net.http.HttpClient.Version.HTTP_2
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse.BodyHandlers
 import java.time.Duration.ofSeconds
-import java.time.Instant
+import java.time.{Duration, Instant}
 import scala.concurrent.{ExecutionContext, Future}
 import scala.jdk.FutureConverters.*
 import scala.util.{Failure, Success}
+
 
 case class SitemapDownload(site: Site, timestamp: Instant, allUris: Set[URI])
 
@@ -43,7 +44,7 @@ class SitemapDownloader(implicit
   }
 
   protected def fetchSitemap(site: Site, sitemapUrl: URI): Future[Set[URI]] =
-    client.sendAsync(HttpRequest.newBuilder(sitemapUrl).GET().build(), BodyHandlers.ofString()).asScala.map { response =>
+    client.sendAsync(HttpRequest.newBuilder(sitemapUrl).GET().timeout(Duration.ofSeconds(30)).build(), BodyHandlers.ofString()).asScala.map { response =>
       logger.info(Map(
         "site" -> site.url,
         "sitemap.url" -> sitemapUrl,
