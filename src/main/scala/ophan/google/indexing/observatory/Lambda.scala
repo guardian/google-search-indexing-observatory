@@ -2,31 +2,48 @@ package ophan.google.indexing.observatory
 
 import com.amazonaws.services.lambda.runtime.Context
 import com.amazonaws.services.lambda.runtime.events.ScheduledEvent
+import com.gu.http.redirect.resolver.UrlResolver
 import Credentials.fetchKeyFromParameterStore
-
-import java.time.Clock
-import java.time.Clock.systemUTC
-import scala.concurrent.ExecutionContext.Implicits.global
-import scala.concurrent.duration.*
-import scala.concurrent.{Await, Future}
-import com.madgag.scala.collection.decorators.*
 import ophan.google.indexing.observatory.logging.Logging
 import ophan.google.indexing.observatory.model.{AvailabilityRecord, Site, Sites}
 
-import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.HttpClient.Redirect
-import java.net.http.HttpClient.Version.HTTP_2
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse.BodyHandlers
-import java.time.Duration.ofSeconds
-import scala.jdk.FutureConverters.*
-import cats.data.EitherT
-import cats.implicits.*
-import com.gu.http.redirect.resolver.UrlResolver
-
+import scala.concurrent.ExecutionContext.Implicits.global
+import scala.concurrent.duration.*
+import scala.concurrent.{Await, ExecutionContext, Future}
 import scala.util.{Failure, Success}
 
+object SiteProcessor extends Logging {
+
+  /** Downloads sitemaps and updates availability for all sites in parallel, isolating failures per site. */
+  def processSites(
+    sites: Set[Site],
+    fetchSitemaps: Site => Future[SitemapDownload],
+    updateAvailability: SitemapDownload => Future[Set[AvailabilityRecord]]
+  )(using ExecutionContext): Future[Set[Either[Throwable, Set[AvailabilityRecord]]]] =
+    Future.traverse(sites)(processSite(_, fetchSitemaps, updateAvailability))
+
+  private def processSite(
+    site: Site,
+    fetchSitemaps: Site => Future[SitemapDownload],
+    updateAvailability: SitemapDownload => Future[Set[AvailabilityRecord]]
+  )(using ExecutionContext): Future[Either[Throwable, Set[AvailabilityRecord]]] = {
+    println(s"Handling site ${site.url}")
+    Future.delegate(fetchSitemaps(site)).transformWith {
+      case Failure(e) =>
+        logger.error(Map("site" -> site.url), s"Problem getting sitemaps for ${site.url}", e)
+        Future.successful(Left(e))
+      case Success(sitemapDownload) =>
+        Future.delegate(updateAvailability(sitemapDownload)).transform {
+          case Success(updatedAvailabilityRecords) =>
+            println(s"Completed site ${site.url}")
+            Success(Right(updatedAvailabilityRecords))
+          case Failure(e) =>
+            logger.error(Map("site" -> site.url), s"Problem updating availability for ${site.url}", e)
+            Success(Left(e))
+        }
+    }
+  }
+}
 
 object Lambda extends Logging {
 
@@ -46,23 +63,11 @@ object Lambda extends Logging {
    * Logic handler
    */
   def go(): Unit = {
-    val eventual = Future.traverse(Sites.All) { site =>
-      println(s"Handing site ${site.url}")
-
-      val sitemapDownloadF = sitemapDownloader.fetchSitemapEntriesFor(site).attemptT
-      sitemapDownloadF.value.onComplete {
-        case Success(Left(e)) => logger.error("Problem getting sitemaps", e)
-        case _ => ()
-      }
-      (for {
-        sitemapDownload <- sitemapDownloadF
-        updatedAvailabilityRecords <-
-          EitherT.right[Throwable](availabilityUpdaterService.availabilityFor(sitemapDownload))
-      } yield {
-        println(s"Completed site ${site.url}")
-        updatedAvailabilityRecords
-      }).value
-    }
+    val eventual = SiteProcessor.processSites(
+      Sites.All,
+      sitemapDownloader.fetchSitemapEntriesFor,
+      availabilityUpdaterService.availabilityFor
+    )
 
     Await.result(eventual, 40.seconds)
     println("Everything complete")
