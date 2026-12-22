@@ -11,6 +11,7 @@ to be fixed.
 It's an 'observatory' in the same way that the [EFF SSL Observatory](https://www.eff.org/observatory) is - creating
 and collating observations of distant sites and processes that are visible to us but beyond our control.
 
+
 ## Steps performed by the Observatory
 
 1. Fetch the Sitemap XML for a news site
